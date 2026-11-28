@@ -1,0 +1,33 @@
+{
+  "name": "@jommar/gwscli-mcp",
+  "version": "0.1.0",
+  "description": "Per-account MCP server wrapping Google's official gwscli CLI with account isolation and fail-closed HITL elicitation",
+  "type": "module",
+  "license": "MIT",
+  "bin": {
+    "gwscli-mcp": "dist/src/index.js"
+  },
+  "engines": {
+    "node": ">=22"
+  },
+  "files": [
+    "dist",
+    "src",
+    "README.md"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit",
+    "lint": "tsc --noEmit --noUnusedLocals --noUnusedParameters --noUncheckedSideEffectImports"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/server": "^2.0.0",
+    "zod": "^4.0.0"
+  },
+  "devDependencies": {
+    "@types/node": "^25.9.5",
+    "typescript": "^7.0.0",
+    "vitest": "^4.1.0"
+  }
+}
