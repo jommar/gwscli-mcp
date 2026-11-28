@@ -152,6 +152,7 @@ All settings are provided via environment variables on the MCP server process:
 | `GWSCLI_TIMEOUT_MS` | No | `30000` | Positive integer subprocess timeout in milliseconds. Invalid or non-positive values fail fast at startup. |
 | `GWSCLI_HITL_TTL_MS` | No | `120000` | Positive integer lifetime in milliseconds for pending approval requests (both parked `gws_run` HITL prompts and `gws_update` confirmations) before failing closed. |
 | `GWSCLI_TELEMETRY_ENABLED` | No | `"0"` | Controls `gwscli` command telemetry in spawned subprocesses. Disabled (`"0"`) by default; set to `"1"` to opt in. |
+| `GWSCLI_AUTO_ALLOW_READ_HITL` | No | `"0"` | Opt-in flag (`"1"` or `"true"` to enable; `"0"` or `"false"` to disable) that auto-approves (`ALLOW_ONCE`) external-content read HITL prompts **only** for allowlisted read-only actions (including sequential prompts in a single command). Write actions, unknown actions, and app tool-approval prompts always remain fail-closed. Not forwarded to `gwscli` subprocesses. |
 
 ---
 
@@ -332,10 +333,21 @@ Google Workspace enforces server-side HITL review (`User review for external age
 
 ### Fail-Closed Guarantees
 
-`gwscli-mcp` **never auto-approves** a HITL prompt or binary update.
+By default (`GWSCLI_AUTO_ALLOW_READ_HITL="0"`), `gwscli-mcp` **never auto-approves** any HITL prompt or binary update.
 
 - **For `gws_run`:** In all of the cases below, `gwscli-mcp` writes `DENY_ONCE\n` (with `SIGTERM`/`SIGKILL` fallback), cleans up the parked subprocess, and returns `isError: true`.
 - **For `gws_update`:** Binary downloads and disk writes are gated behind the same MCP form elicitation flow (`inputRequired.elicit()` with an HMAC-signed, single-use `requestState`). In all of the cases below, `gws_update` performs **zero network downloads or disk writes** and returns `isError: true`.
+
+#### Optional Read-Only External-Content Auto-Approval (`GWSCLI_AUTO_ALLOW_READ_HITL`)
+
+`gwscli` may emit external-content read prompts on `stderr` when fetching messages or files from outside an organization's approved list (for example, `This agent needs your permission to read content from outside its approved list...` or `This agent wants to read "..." from an external user. Do you want to allow this?`), including one prompt per external message in a thread.
+
+When `GWSCLI_AUTO_ALLOW_READ_HITL` is explicitly set to `"1"` or `"true"`, `gwscli-mcp` automatically writes `ALLOW_ONCE\n` **only when both conditions hold**:
+
+1. The invoked `(service, action)` is in the explicit `READ_ONLY_ACTIONS` allowlist (such as `gmail get_thread`, `gmail search_threads`, `drive read_file_content`, `docs read_doc`, etc.).
+2. The detected HITL prompt is an external-content read prompt (`kind: "external_read"`), up to a safety cap of 100 sequential prompts per run.
+
+All write actions, unknown actions, app tool-approval prompts (`Allow this app to use <tool>?`), and `gws_update` remain **strictly fail-closed** behind interactive MCP form elicitation regardless of `GWSCLI_AUTO_ALLOW_READ_HITL`.
 
 Fail-closed triggers:
 

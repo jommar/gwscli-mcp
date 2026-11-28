@@ -5,6 +5,7 @@ import path from 'node:path';
 export const DEFAULT_TIMEOUT_MS = 30_000;
 export const DEFAULT_HITL_TTL_MS = 120_000;
 export const DEFAULT_TELEMETRY_ENABLED = '0';
+export const DEFAULT_AUTO_ALLOW_READ_HITL = false;
 
 export interface GwscliConfig {
   readonly binaryPath?: string;
@@ -13,6 +14,7 @@ export interface GwscliConfig {
   readonly timeoutMs: number;
   readonly hitlTtlMs: number;
   readonly telemetryEnabled: string;
+  readonly autoAllowReadHitl: boolean;
 }
 
 const optionalNonEmpty = (value: string | undefined): string | undefined => {
@@ -41,6 +43,23 @@ const parsePositiveInt = (
   return parsed;
 };
 
+const parseBooleanFlag = (
+  envName: string,
+  raw: string | undefined,
+  fallback: boolean,
+): boolean => {
+  const trimmed = optionalNonEmpty(raw);
+  if (trimmed === undefined) return fallback;
+
+  const normalized = trimmed.toLowerCase();
+  if (normalized === '1' || normalized === 'true') return true;
+  if (normalized === '0' || normalized === 'false') return false;
+
+  throw new Error(
+    `Invalid ${envName}: expected "1", "0", "true", or "false", got "${raw}"`,
+  );
+};
+
 export const loadConfig = (env: NodeJS.ProcessEnv = process.env): GwscliConfig => {
   const binaryPath = optionalNonEmpty(env.GWSCLI_BIN);
   const configHome = optionalNonEmpty(env.GWSCLI_CONFIG_HOME);
@@ -53,6 +72,11 @@ export const loadConfig = (env: NodeJS.ProcessEnv = process.env): GwscliConfig =
   );
   const telemetryEnabled =
     optionalNonEmpty(env.GWSCLI_TELEMETRY_ENABLED) ?? DEFAULT_TELEMETRY_ENABLED;
+  const autoAllowReadHitl = parseBooleanFlag(
+    'GWSCLI_AUTO_ALLOW_READ_HITL',
+    env.GWSCLI_AUTO_ALLOW_READ_HITL,
+    DEFAULT_AUTO_ALLOW_READ_HITL,
+  );
 
   return {
     ...(binaryPath !== undefined ? { binaryPath } : {}),
@@ -61,6 +85,7 @@ export const loadConfig = (env: NodeJS.ProcessEnv = process.env): GwscliConfig =
     timeoutMs,
     hitlTtlMs,
     telemetryEnabled,
+    autoAllowReadHitl,
   };
 };
 

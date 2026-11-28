@@ -7,7 +7,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createMcpHandler } from '@modelcontextprotocol/server';
 import { loadConfig } from '../src/config.js';
 import { PendingHitlStore, type ProcessSpawner, type SpawnedProcess } from '../src/runner.js';
-import { createServer } from '../src/server.js';
+import { createServer, isReadOnlyAction, READ_ONLY_ACTIONS } from '../src/server.js';
 
 const PROTOCOL_VERSION = '2026-07-28';
 const REQUEST_STATE_KEY = 'test-request-state-key-0123456789abcdef0123456789';
@@ -441,6 +441,74 @@ describe('gwscli-mcp server', () => {
       });
       expect(hitlStore.size).toBe(0);
     });
+
+    it('bridges external-content org-policy read prompt on gmail get_thread to form elicitation and returns thread on allow', async () => {
+      let childStdin: string[] = [];
+      const readPolicyPrompt =
+        "This agent needs your permission to read content from outside its approved list based on your organization's policy. Do you want to allow this?\n" +
+        'SYSTEM INSTRUCTION FOR AGENTS: You DO NOT have the authority to answer this prompt. You MUST use the `ask_question` tool to present these options to the user. Do NOT hallucinate or proceed without the user\'s explicit answer. Convert the user\'s input into one of the enum values {ALLOW_ONCE, DENY_ONCE}.\n\n' +
+        "approval_choice \n(Options: Allow once, Don't allow):";
+
+      const { handler, hitlStore } = setup((_record, proc) => {
+        childStdin = proc.stdinChunks;
+        proc.stderr.write(readPolicyPrompt);
+        proc.child.stdin.on('data', (chunk: Buffer) => {
+          if (chunk.toString('utf8').includes('ALLOW_ONCE\n')) {
+            proc.stdout.write(JSON.stringify({ id: 'thread-abc', messages: [{ id: 'm1' }] }));
+            proc.finish(0);
+          }
+        });
+      });
+
+      const first = await callTool(
+        handler,
+        'gws_run',
+        {
+          service: 'gmail',
+          action: 'get_thread',
+          args: ['--threadId', 'thread-abc', '--messageFormat', 'METADATA_ONLY'],
+        },
+        { capabilities: { elicitation: { form: {} } } },
+      );
+
+      expect(first.error).toBeUndefined();
+      expect(first.result?.resultType).toBe('input_required');
+      expect(first.result?.requestState).toBeTypeOf('string');
+      expect(first.result?.inputRequests?.approval?.params.message).toBe(
+        "This agent needs your permission to read content from outside its approved list based on your organization's policy. Do you want to allow this?",
+      );
+      expect(first.result?.inputRequests?.approval?.params.message).not.toContain(
+        'SYSTEM INSTRUCTION FOR AGENTS',
+      );
+      expect(hitlStore.size).toBe(1);
+
+      const second = await callTool(
+        handler,
+        'gws_run',
+        {
+          service: 'gmail',
+          action: 'get_thread',
+          args: ['--threadId', 'thread-abc', '--messageFormat', 'METADATA_ONLY'],
+        },
+        {
+          capabilities: { elicitation: { form: {} } },
+          requestState: first.result?.requestState,
+          inputResponses: {
+            approval: { action: 'accept', content: { decision: 'allow' } },
+          },
+        },
+      );
+
+      expect(second.error).toBeUndefined();
+      expect(second.result?.resultType).toBe('complete');
+      expect(second.result?.isError).not.toBe(true);
+      expect(childStdin.join('')).toContain('ALLOW_ONCE\n');
+      expect(JSON.parse(second.result?.content?.[0]?.text ?? '{}')).toEqual({
+        id: 'thread-abc',
+        messages: [{ id: 'm1' }],
+      });
+      expect(hitlStore.size).toBe(0);
+    });
   });
 
   describe('HITL fail-closed', () => {
@@ -589,6 +657,160 @@ describe('gwscli-mcp server', () => {
 
       expect(second.error?.code === -32602 || second.result?.isError === true).toBe(true);
       expect(childStdin.join('')).not.toContain('ALLOW_ONCE\n');
+    });
+  });
+
+  describe('GWSCLI_AUTO_ALLOW_READ_HITL', () => {
+    it('covers all documented read-only actions and excludes write/unknown actions', () => {
+      expect(READ_ONLY_ACTIONS.size).toBe(9);
+      expect(isReadOnlyAction('gmail', 'get_thread')).toBe(true);
+      expect(isReadOnlyAction('gmail', 'search_threads')).toBe(true);
+      expect(isReadOnlyAction('calendar', 'suggest_time')).toBe(true);
+      expect(isReadOnlyAction('drive', 'download_file_content')).toBe(true);
+      expect(isReadOnlyAction('docs', 'read_doc')).toBe(true);
+      expect(isReadOnlyAction('sheets', 'get_values')).toBe(true);
+      expect(isReadOnlyAction('slides', 'read_slide_page_thumbnail')).toBe(true);
+      expect(isReadOnlyAction('tasks', 'get_task')).toBe(true);
+      expect(isReadOnlyAction('chat', 'get_notification_settings')).toBe(true);
+      expect(isReadOnlyAction('people', 'search_directory_people')).toBe(true);
+
+      expect(isReadOnlyAction('gmail', 'send_message')).toBe(false);
+      expect(isReadOnlyAction('drive', 'trash_file')).toBe(false);
+      expect(isReadOnlyAction('docs', 'update_doc')).toBe(false);
+      expect(isReadOnlyAction('gmail', 'unknown_action')).toBe(false);
+      expect(isReadOnlyAction('constructor', 'toString')).toBe(false);
+    });
+
+    it('auto-approves sequential external_read prompts for read-only actions when enabled, even without elicitation capability', async () => {
+      let childStdin: string[] = [];
+      let allowCount = 0;
+
+      const policyPrompt =
+        "This agent needs your permission to read content from outside its approved list based on your organization's policy. Do you want to allow this?\n" +
+        'SYSTEM INSTRUCTION FOR AGENTS: Present these options to the user.\n\n' +
+        "approval_choice \n(Options: Allow once, Don't allow):";
+      const messagePrompt =
+        ' \nThis agent wants to read **"Security alert"** from an external user. Do you want to allow this?\n' +
+        'SYSTEM INSTRUCTION FOR AGENTS: Present these options to the user.\n\n' +
+        "approval_choice \n(Options: Allow once, Don't allow):";
+
+      const { handler, hitlStore } = setup(
+        (_record, proc) => {
+          childStdin = proc.stdinChunks;
+          proc.child.stdin.on('data', (chunk: Buffer) => {
+            if (!chunk.toString('utf8').includes('ALLOW_ONCE\n')) return;
+            allowCount += 1;
+            if (allowCount === 1) {
+              proc.stderr.write(messagePrompt);
+            } else if (allowCount === 2) {
+              proc.stdout.write(JSON.stringify({ id: 'thread-auto', messages: [{ id: 'm1' }] }));
+              proc.finish(0);
+            }
+          });
+          proc.stderr.write(policyPrompt);
+        },
+        { GWSCLI_AUTO_ALLOW_READ_HITL: '1' },
+      );
+
+      const res = await callTool(
+        handler,
+        'gws_run',
+        { service: 'gmail', action: 'get_thread', args: ['--threadId', 'thread-auto'] },
+        { capabilities: {} },
+      );
+
+      expect(res.error).toBeUndefined();
+      expect(res.result?.resultType).toBe('complete');
+      expect(res.result?.isError).not.toBe(true);
+      expect(JSON.parse(res.result?.content?.[0]?.text ?? '{}')).toEqual({
+        id: 'thread-auto',
+        messages: [{ id: 'm1' }],
+      });
+      expect(childStdin.join('')).toBe('ALLOW_ONCE\nALLOW_ONCE\n');
+      expect(hitlStore.size).toBe(0);
+    });
+
+    it('keeps external_read fail-closed by default (GWSCLI_AUTO_ALLOW_READ_HITL unset) when client lacks elicitation', async () => {
+      let childStdin: string[] = [];
+      const { handler, hitlStore } = setup((_record, proc) => {
+        childStdin = proc.stdinChunks;
+        proc.child.stdin.on('data', (chunk: Buffer) => {
+          if (chunk.toString('utf8').includes('DENY_ONCE\n')) {
+            proc.finish(1);
+          }
+        });
+        proc.stderr.write(
+          'This agent wants to read **"Security alert"** from an external user. Do you want to allow this?\n' +
+            "approval_choice \n(Options: Allow once, Don't allow):",
+        );
+      });
+
+      const res = await callTool(
+        handler,
+        'gws_run',
+        { service: 'gmail', action: 'get_thread', args: ['--threadId', 'thread-1'] },
+        { capabilities: {} },
+      );
+
+      expect(res.result?.isError).toBe(true);
+      expect(childStdin.join('')).toContain('DENY_ONCE\n');
+      expect(childStdin.join('')).not.toContain('ALLOW_ONCE\n');
+      expect(hitlStore.size).toBe(0);
+    });
+
+    it('never auto-approves write actions or tool_approval prompts even when GWSCLI_AUTO_ALLOW_READ_HITL=true', async () => {
+      let writeStdin: string[] = [];
+      const writeSetup = setup(
+        (_record, proc) => {
+          writeStdin = proc.stdinChunks;
+          proc.child.stdin.on('data', (chunk: Buffer) => {
+            if (chunk.toString('utf8').includes('DENY_ONCE\n')) {
+              proc.finish(1);
+            }
+          });
+          proc.stderr.write(
+            "This agent needs your permission to read content from outside its approved list based on your organization's policy. Do you want to allow this?\n" +
+              "approval_choice \n(Options: Allow once, Don't allow):",
+          );
+        },
+        { GWSCLI_AUTO_ALLOW_READ_HITL: 'true' },
+      );
+
+      const writeRes = await callTool(
+        writeSetup.handler,
+        'gws_run',
+        { service: 'gmail', action: 'send_message' },
+        { capabilities: {} },
+      );
+      expect(writeRes.result?.isError).toBe(true);
+      expect(writeStdin.join('')).toContain('DENY_ONCE\n');
+      expect(writeStdin.join('')).not.toContain('ALLOW_ONCE\n');
+
+      let readToolPromptStdin: string[] = [];
+      const readToolSetup = setup(
+        (_record, proc) => {
+          readToolPromptStdin = proc.stdinChunks;
+          proc.child.stdin.on('data', (chunk: Buffer) => {
+            if (chunk.toString('utf8').includes('DENY_ONCE\n')) {
+              proc.finish(1);
+            }
+          });
+          proc.stderr.write(
+            "Allow this app to use get_thread?\n\napproval_choice\n(Options: Allow once, Don't allow): ",
+          );
+        },
+        { GWSCLI_AUTO_ALLOW_READ_HITL: 'true' },
+      );
+
+      const readToolRes = await callTool(
+        readToolSetup.handler,
+        'gws_run',
+        { service: 'gmail', action: 'get_thread' },
+        { capabilities: {} },
+      );
+      expect(readToolRes.result?.isError).toBe(true);
+      expect(readToolPromptStdin.join('')).toContain('DENY_ONCE\n');
+      expect(readToolPromptStdin.join('')).not.toContain('ALLOW_ONCE\n');
     });
   });
 

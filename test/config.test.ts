@@ -23,13 +23,43 @@ describe('config', () => {
     expect(config.accountLabel).toBe('work');
     expect(config.timeoutMs).toBe(30000);
     expect(config.hitlTtlMs).toBe(120000);
+    expect(config.autoAllowReadHitl).toBe(false);
 
     const baseEnv: NodeJS.ProcessEnv = { PATH: '/usr/bin', HOME: '/home/tester' };
     const childEnv = buildChildEnv(config, baseEnv);
 
     expect(childEnv.XDG_CONFIG_HOME).toBe('/tmp/acc-work');
     expect(childEnv.GWSCLI_TELEMETRY_ENABLED).toBe('0');
+    expect(childEnv.GWSCLI_AUTO_ALLOW_READ_HITL).toBeUndefined();
     expect(baseEnv.XDG_CONFIG_HOME).toBeUndefined();
+  });
+
+  it('parses GWSCLI_AUTO_ALLOW_READ_HITL opt-in flag strictly and never forwards it to child env', () => {
+    expect(loadConfig({}).autoAllowReadHitl).toBe(false);
+    expect(loadConfig({ GWSCLI_AUTO_ALLOW_READ_HITL: '' }).autoAllowReadHitl).toBe(false);
+    expect(loadConfig({ GWSCLI_AUTO_ALLOW_READ_HITL: '   ' }).autoAllowReadHitl).toBe(false);
+    expect(loadConfig({ GWSCLI_AUTO_ALLOW_READ_HITL: '0' }).autoAllowReadHitl).toBe(false);
+    expect(loadConfig({ GWSCLI_AUTO_ALLOW_READ_HITL: 'false' }).autoAllowReadHitl).toBe(false);
+    expect(loadConfig({ GWSCLI_AUTO_ALLOW_READ_HITL: ' FALSE ' }).autoAllowReadHitl).toBe(false);
+
+    expect(loadConfig({ GWSCLI_AUTO_ALLOW_READ_HITL: '1' }).autoAllowReadHitl).toBe(true);
+    expect(loadConfig({ GWSCLI_AUTO_ALLOW_READ_HITL: ' 1 ' }).autoAllowReadHitl).toBe(true);
+    expect(loadConfig({ GWSCLI_AUTO_ALLOW_READ_HITL: 'true' }).autoAllowReadHitl).toBe(true);
+    expect(loadConfig({ GWSCLI_AUTO_ALLOW_READ_HITL: ' TRUE ' }).autoAllowReadHitl).toBe(true);
+
+    expect(() => loadConfig({ GWSCLI_AUTO_ALLOW_READ_HITL: 'yes' })).toThrow(
+      'Invalid GWSCLI_AUTO_ALLOW_READ_HITL: expected "1", "0", "true", or "false", got "yes"',
+    );
+    expect(() => loadConfig({ GWSCLI_AUTO_ALLOW_READ_HITL: '2' })).toThrow(
+      'Invalid GWSCLI_AUTO_ALLOW_READ_HITL: expected "1", "0", "true", or "false", got "2"',
+    );
+
+    const enabledConfig = loadConfig({ GWSCLI_AUTO_ALLOW_READ_HITL: 'true' });
+    const childEnv = buildChildEnv(enabledConfig, {
+      PATH: '/usr/bin',
+      GWSCLI_AUTO_ALLOW_READ_HITL: 'true',
+    });
+    expect(childEnv.GWSCLI_AUTO_ALLOW_READ_HITL).toBeUndefined();
   });
 
   it('preserves explicit GWSCLI_TELEMETRY_ENABLED override', () => {

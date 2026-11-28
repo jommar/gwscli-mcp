@@ -50,6 +50,7 @@ export type RunResult =
 export interface RunOptions {
   readonly timeoutMs?: number;
   readonly allowHitl?: boolean;
+  readonly autoAllowExternalReadHitl?: boolean;
 }
 
 export interface GwscliRunnerOptions {
@@ -72,6 +73,7 @@ interface StoredHitlEntry {
 
 const DENY_GRACE_MS = 200;
 const KILL_ESCALATION_MS = 500;
+const MAX_AUTO_EXTERNAL_READ_APPROVALS = 100;
 
 const defaultSpawner: ProcessSpawner = (command, args, options) =>
   spawn(command, args, {
@@ -184,6 +186,7 @@ export class GwscliRunner {
     const env = buildChildEnv(this.config, this.baseEnv);
     const timeoutMs = options.timeoutMs ?? this.config.timeoutMs;
     const allowHitl = options.allowHitl ?? false;
+    const autoAllowExternalReadHitl = options.autoAllowExternalReadHitl ?? false;
 
     const child = this.spawner(binaryPath, args, {
       env,
@@ -199,6 +202,8 @@ export class GwscliRunner {
       const stderrDecoder = new StringDecoder('utf8');
       let stdout = '';
       let stderr = '';
+      let stderrScanOffset = 0;
+      let autoApprovedCount = 0;
       let closed = false;
       let initialSettled = false;
       let hitlDetected = false;
@@ -291,60 +296,71 @@ export class GwscliRunner {
       child.stderr.on('data', (chunk: Buffer | string) => {
         stderr += typeof chunk === 'string' ? chunk : stderrDecoder.write(chunk);
 
-        if (hitlDetected || initialSettled || closed) return;
+        while (!hitlDetected && !initialSettled && !closed) {
+          const prompt = detectHitlPrompt(stderr, stderrScanOffset);
+          if (!prompt) break;
 
-        const prompt = detectHitlPrompt(stderr);
-        if (!prompt) return;
+          stderrScanOffset = prompt.nextOffset;
 
-        hitlDetected = true;
-        if (executionTimer !== undefined) {
-          clearTimeout(executionTimer);
-          executionTimer = undefined;
-        }
+          if (
+            autoAllowExternalReadHitl &&
+            prompt.kind === 'external_read' &&
+            autoApprovedCount < MAX_AUTO_EXTERNAL_READ_APPROVALS
+          ) {
+            autoApprovedCount += 1;
+            startExecutionTimer();
+            safeWriteStdin(child, 'ALLOW_ONCE\n');
+            continue;
+          }
 
-        if (!allowHitl) {
-          denyChild();
-          finish({
-            kind: 'error',
-            code: 'HITL_DENIED',
-            message: `Action "${prompt.toolName}" requires Human-in-the-Loop approval, which is unavailable for this request.`,
-            stdout,
-            stderr,
-          });
-          return;
-        }
+          hitlDetected = true;
+          clearExecutionTimer();
 
-        const session: PendingHitlSession = {
-          prompt,
-          allow: () => {
-            if (finalResult !== undefined) {
-              return Promise.resolve(finalResult);
-            }
-            return new Promise<RunResult>((resolveResume) => {
-              resumeResolver = resolveResume;
-              startExecutionTimer();
-              safeWriteStdin(child, 'ALLOW_ONCE\n');
-            });
-          },
-          deny: () => {
-            denyChild();
+          if (!allowHitl) {
             finish({
               kind: 'error',
               code: 'HITL_DENIED',
-              message: `Human-in-the-Loop approval denied for "${prompt.toolName}".`,
+              message: `Action "${prompt.toolName}" requires Human-in-the-Loop approval, which is unavailable for this request.`,
               stdout,
               stderr,
             });
-          },
-        };
+            denyChild();
+            return;
+          }
 
-        const sessionId = this.hitlStore.park(session, this.config.hitlTtlMs);
-        initialSettled = true;
-        resolveInitial({
-          kind: 'hitl_required',
-          sessionId,
-          prompt,
-        });
+          const session: PendingHitlSession = {
+            prompt,
+            allow: () => {
+              if (finalResult !== undefined) {
+                return Promise.resolve(finalResult);
+              }
+              return new Promise<RunResult>((resolveResume) => {
+                resumeResolver = resolveResume;
+                startExecutionTimer();
+                safeWriteStdin(child, 'ALLOW_ONCE\n');
+              });
+            },
+            deny: () => {
+              finish({
+                kind: 'error',
+                code: 'HITL_DENIED',
+                message: `Human-in-the-Loop approval denied for "${prompt.toolName}".`,
+                stdout,
+                stderr,
+              });
+              denyChild();
+            },
+          };
+
+          const sessionId = this.hitlStore.park(session, this.config.hitlTtlMs);
+          initialSettled = true;
+          resolveInitial({
+            kind: 'hitl_required',
+            sessionId,
+            prompt,
+          });
+          return;
+        }
       });
 
       child.on('error', (err: NodeJS.ErrnoException) => {

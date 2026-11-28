@@ -15,10 +15,14 @@ export interface ParsedGwscliOutput {
   readonly errorKind?: GwscliErrorKind;
 }
 
+export type HitlPromptKind = 'tool_approval' | 'external_read' | 'other';
+
 export interface HitlPrompt {
+  readonly kind: HitlPromptKind;
   readonly toolName: string;
   readonly promptText: string;
   readonly options: readonly string[];
+  readonly nextOffset: number;
 }
 
 export interface ClassifiedError {
@@ -182,24 +186,99 @@ export const parseGwscliOutput = (
   };
 };
 
-const HITL_PROMPT_PATTERN =
-  /Allow this app to use\s+([^\s?]+)\?[\s\S]*?approval_choice[\s\S]*?\(Options:\s*([^)]+)\)\s*:/i;
+const HITL_CHOICE_TAIL_PATTERN = /\bapproval_choice\b[\s\S]*?\(Options:\s*([^)]+)\)\s*:/i;
+const APP_TOOL_PROMPT_PATTERN = /Allow this app to use\s+([^\s?]+)\?/i;
+const EXTERNAL_CONTENT_READ_PATTERN =
+  /This agent needs your permission to read content from outside its approved list\b/i;
+const EXTERNAL_WANT_READ_PATTERN = /This agent wants to read\b/i;
+const ORG_POLICY_PERMISSION_PATTERN = /This agent needs your permission\b/i;
+const SYSTEM_INSTRUCTION_PATTERN =
+  /(?:^|\r?\n)[ \t]*SYSTEM INSTRUCTION FOR AGENTS:[^\r\n]*(?:\r?\n(?![ \t]*\r?\n)[^\r\n]*)*/gi;
 
-export const detectHitlPrompt = (stderrBuffer: string): HitlPrompt | null => {
-  const match = HITL_PROMPT_PATTERN.exec(stderrBuffer);
-  if (!match) return null;
+const cleanHitlPromptText = (rawPrefix: string, fallback: string): string => {
+  const withoutSystemInstructions = rawPrefix
+    .replace(SYSTEM_INSTRUCTION_PATTERN, '')
+    .replace(/(?:\r?\n){3,}/g, '\n\n')
+    .trim();
 
-  const toolName = match[1]?.trim() ?? '';
-  if (toolName.length === 0) return null;
+  return withoutSystemInstructions.length > 0 ? withoutSystemInstructions : fallback;
+};
 
-  const options = (match[2] ?? '')
+export const detectHitlPrompt = (
+  stderrBuffer: string,
+  startOffset = 0,
+): HitlPrompt | null => {
+  const safeOffset = Math.max(0, startOffset);
+  if (safeOffset >= stderrBuffer.length) return null;
+
+  const slice = stderrBuffer.slice(safeOffset);
+  const tailMatch = HITL_CHOICE_TAIL_PATTERN.exec(slice);
+  if (!tailMatch) return null;
+
+  const options = (tailMatch[1] ?? '')
     .split(',')
     .map((option) => option.trim())
     .filter((option) => option.length > 0);
+  if (options.length === 0) return null;
+
+  const nextOffset = safeOffset + tailMatch.index + tailMatch[0].length;
+  const prefix = slice.slice(0, tailMatch.index);
+
+  const externalContentMatch = EXTERNAL_CONTENT_READ_PATTERN.exec(prefix);
+  const externalWantReadMatch = EXTERNAL_WANT_READ_PATTERN.exec(prefix);
+  const appToolMatch = APP_TOOL_PROMPT_PATTERN.exec(prefix);
+
+  const externalReadMatch =
+    externalContentMatch && externalWantReadMatch
+      ? externalContentMatch.index <= externalWantReadMatch.index
+        ? externalContentMatch
+        : externalWantReadMatch
+      : (externalContentMatch ?? externalWantReadMatch);
+
+  if (
+    externalReadMatch &&
+    (!appToolMatch || externalReadMatch.index <= appToolMatch.index)
+  ) {
+    return {
+      kind: 'external_read',
+      toolName: 'external_content_read',
+      promptText: cleanHitlPromptText(prefix.slice(externalReadMatch.index), tailMatch[0].trim()),
+      options,
+      nextOffset,
+    };
+  }
+
+  if (appToolMatch) {
+    const toolName = appToolMatch[1]?.trim() ?? '';
+    if (toolName.length === 0) return null;
+
+    return {
+      kind: 'tool_approval',
+      toolName,
+      promptText: cleanHitlPromptText(prefix.slice(appToolMatch.index), tailMatch[0].trim()),
+      options,
+      nextOffset,
+    };
+  }
+
+  const orgPolicyMatch = ORG_POLICY_PERMISSION_PATTERN.exec(prefix);
+  if (orgPolicyMatch) {
+    const relevantPrefix = prefix.slice(orgPolicyMatch.index);
+    const isExternalRead = /read content|organization's policy/i.test(relevantPrefix);
+    return {
+      kind: isExternalRead ? 'external_read' : 'other',
+      toolName: isExternalRead ? 'external_content_read' : 'policy_approval',
+      promptText: cleanHitlPromptText(relevantPrefix, tailMatch[0].trim()),
+      options,
+      nextOffset,
+    };
+  }
 
   return {
-    toolName,
-    promptText: match[0].trim(),
+    kind: 'other',
+    toolName: 'gwscli_action',
+    promptText: cleanHitlPromptText(prefix, tailMatch[0].trim()),
     options,
+    nextOffset,
   };
 };

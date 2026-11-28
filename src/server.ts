@@ -20,6 +20,57 @@ import { resolveInstallTarget, resolvePlatformAsset, updateGwscli } from './upda
 export const SERVER_NAME = 'gwscli-mcp';
 export const SERVER_VERSION = '0.1.0';
 
+export const READ_ONLY_ACTIONS: ReadonlyMap<string, ReadonlySet<string>> = new Map([
+  [
+    'gmail',
+    new Set([
+      'search_threads',
+      'get_thread',
+      'get_message',
+      'list_drafts',
+      'get_draft',
+      'list_labels',
+      'list_filters',
+    ]),
+  ],
+  [
+    'calendar',
+    new Set(['list_calendars', 'list_events', 'get_event', 'search_events', 'suggest_time']),
+  ],
+  [
+    'drive',
+    new Set([
+      'search_files',
+      'list_recent_files',
+      'list_shared_drives',
+      'get_file_metadata',
+      'get_file_permissions',
+      'get_shared_drive_metadata',
+      'list_file_revisions',
+      'read_file_content',
+      'download_file_content',
+    ]),
+  ],
+  ['docs', new Set(['read_doc'])],
+  ['sheets', new Set(['get_spreadsheet', 'get_values'])],
+  ['slides', new Set(['read_presentation', 'read_slide_page', 'read_slide_page_thumbnail'])],
+  ['tasks', new Set(['list_task_lists', 'list_tasks', 'get_task'])],
+  [
+    'chat',
+    new Set([
+      'search_conversations',
+      'search_messages',
+      'list_messages',
+      'list_memberships',
+      'get_notification_settings',
+    ]),
+  ],
+  ['people', new Set(['get_user_profile', 'search_contacts', 'search_directory_people'])],
+]);
+
+export const isReadOnlyAction = (service: string, action: string): boolean =>
+  READ_ONLY_ACTIONS.get(service)?.has(action) ?? false;
+
 const PERSONAL_AUTH_OVERVIEW_URL =
   'https://console.cloud.google.com/auth/overview/personal?apis=ws,wsmcp,tasksmcp&clientType=desktop&isAgent=true';
 
@@ -369,6 +420,7 @@ export const createServer = (options: CreateServerOptions): McpServer => {
       const result = await runner.run(cliArgs, {
         ...(timeoutMs !== undefined ? { timeoutMs } : {}),
         allowHitl: canElicit,
+        autoAllowExternalReadHitl: config.autoAllowReadHitl && isReadOnlyAction(service, action),
       });
 
       if (result.kind === 'hitl_required') {
