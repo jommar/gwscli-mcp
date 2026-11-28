@@ -88,7 +88,7 @@ gwscli auth setup
 
 ### 2. Sign In with Least-Privilege Scopes
 
-Start with the read-only bundle and add write scopes incrementally only for actions you actually need:
+Start with the read-only bundle and add write scopes incrementally only for actions you actually need (`gwscli auth login` uses incremental OAuth scopes, so you do **not** need to re-run `auth setup`):
 
 ```bash
 # Start read-only (intentionally omits drive.file and userinfo.profile)
@@ -97,11 +97,17 @@ gwscli auth login --bundle=readonly
 # Inspect scopes required by a specific action without signing in
 gwscli auth login --print-scope-only gmail send_message
 
-# Grant incremental scopes for a specific service/action when needed
-gwscli auth login gmail send_message
+# Grant write scopes for specific actions only (recommended, least privilege)
+XDG_CONFIG_HOME=~/.config/gwscli-personal gwscli auth login "gmail create_draft" "calendar create_event" "tasks create_task"
+
+# Or grant full read + write scopes for specific apps
+XDG_CONFIG_HOME=~/.config/gwscli-personal gwscli auth login "gmail" "calendar" "tasks" "docs"
+
+# Or grant full read + write scopes across all Workspace apps
+XDG_CONFIG_HOME=~/.config/gwscli-personal gwscli auth login
 
 # Verify active authentication and granted scopes
-gwscli auth status
+XDG_CONFIG_HOME=~/.config/gwscli-personal gwscli auth status
 ```
 
 ### 3. Multi-Account Profile Folders
@@ -279,6 +285,37 @@ Installs or updates the local `gwscli` binary from Google's official distributio
   - On approval (`action: "accept"` with `decision: "allow"`), checks the currently installed `gwscli version` (`null` if not installed), downloads the official binary to a temporary file in the target directory (`0o755`), verifies `<tmp> version`, and atomically swaps it into place only when `newVersion !== previousVersion` (skipping the swap when already up to date and removing temporary files in `finally`).
   - Never touches `GWSCLI_CONFIG_HOME` / `XDG_CONFIG_HOME` OAuth credentials.
   - Returns `{ updated, previousVersion, newVersion, binaryPath, downloadUrl }`.
+
+### Available Workspace Services & Actions
+
+The actions below are provided by `gwscli` (`1.0.6.1026726559`). Because `gws_discover` queries `gwscli` dynamically at runtime, any new services or actions added in future `gwscli` releases become usable through `gws_run` automatically:
+
+- **Gmail (`gmail`)**
+  - *Read:* `search_threads`, `get_thread`, `get_message`, `list_drafts`, `get_draft`, `list_labels`, `list_filters`
+  - *Write:* `create_draft`, `update_draft`, `send_message`, `reply`, `forward`, `create_label`, `update_label`, `label_message`, `unlabel_message`, `label_thread`, `unlabel_thread`, `update_message_labels`, `create_filter`, `trash_message`, `untrash_message`, `trash_thread`, `untrash_thread`, `mark_message_spam`, `unmark_message_spam`, `mark_thread_spam`, `unmark_thread_spam`, `apply_sensitive_message_label`, `apply_sensitive_thread_label`
+- **Calendar (`calendar`)**
+  - *Read:* `list_calendars`, `list_events`, `get_event`, `search_events`, `suggest_time`
+  - *Write:* `create_event`, `update_event`, `delete_event`, `respond_to_event`
+- **Drive (`drive`)**
+  - *Read:* `search_files`, `list_recent_files`, `list_shared_drives`, `get_file_metadata`, `get_file_permissions`, `get_shared_drive_metadata`, `list_file_revisions`, `read_file_content`, `download_file_content`
+  - *Write:* `create_file`, `copy_file`, `update_file`, `upload_file_revision`, `trash_file`, `request_access`
+- **Docs (`docs`)**
+  - *Read:* `read_doc`
+  - *Write:* `update_doc`
+- **Sheets (`sheets`)**
+  - *Read:* `get_spreadsheet`, `get_values`
+  - *Write:* `append_values`, `update_values`, `update_formulas`, `batch_clear_values`, `insert_dimension`, `copy_sheet_to_another_spreadsheet`, `update_spreadsheet`
+- **Slides (`slides`)**
+  - *Read:* `read_presentation`, `read_slide_page`, `read_slide_page_thumbnail`
+  - *Write:* `update_presentation`
+- **Tasks (`tasks`)**
+  - *Read:* `list_task_lists`, `list_tasks`, `get_task`
+  - *Write:* `create_task`, `update_task`, `complete_task`, `uncomplete_task`, `delete_task`, `undelete_task`
+- **Chat (`chat`)** *(some write actions such as `send_message` also require a Chat app configured in your Google Cloud project)*
+  - *Read:* `search_conversations`, `search_messages`, `list_messages`, `list_memberships`, `get_notification_settings`
+  - *Write:* `send_message`, `mark_as_read`, `mark_as_unread`, `update_notification_settings`
+- **People (`people`)**
+  - *Read:* `get_user_profile`, `search_contacts`, `search_directory_people` *(Workspace org accounts only)*
 
 ---
 
